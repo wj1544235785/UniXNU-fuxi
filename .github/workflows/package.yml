@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: ${{ inputs.use_github_hosted && fromJSON('"macos-26"') || fromJSON('["self-hosted", "macOS", "X64", "unixnu-32g"]') }}
+    runs-on: ${{ inputs.use_github_hosted && fromJSON('"macos-26-intel"') || fromJSON('["self-hosted", "macOS", "X64", "unixnu-32g"]') }}
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -185,20 +185,63 @@ jobs:
 
       - name: tools
         run: |
+          retry() {
+            local attempt
+            for attempt in 1 2 3 4 5 6; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -eq 6 ]; then return 1; fi
+              echo "retry $attempt/6 failed, sleeping..." >&2
+              sleep $((attempt * 10))
+            done
+          }
           if [ "${{ runner.environment }}" != "self-hosted" ]; then
-            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang erofs-utils
-            LLVM_PREFIX=$(brew --prefix llvm)
-            LLD_PREFIX=$(brew --prefix lld)
-            BISON_PREFIX=$(brew --prefix bison)
+            set -euo pipefail
+            # macOS 26 x64 has no Homebrew Intel bottles for LLVM 23, llvm-tools,
+            # lld, glslang, spirv-tools or ipsw. Use conda-forge prebuilt tools,
+            # then install the small tools with usable bottles or source builds.
+            retry curl -fLsS https://micro.mamba.pm/api/micromamba/osx-64/latest \
+              -o "$RUNNER_TEMP/micromamba.tar.bz2"
+            tar -xjf "$RUNNER_TEMP/micromamba.tar.bz2" -C "$RUNNER_TEMP"
+            export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba-root"
+            retry "$RUNNER_TEMP/bin/micromamba" create -y -p "$HOME/llvm23" -c conda-forge \
+              clang=23.1.7 llvm-tools=23.1.7 lld=23.1.7 glslang spirv-tools ipsw
+
+            mkdir -p "$HOME/toolbin"
+            for f in "$HOME/llvm23/bin"/llvm-* "$HOME/llvm23/bin"/ld.lld \
+                     "$HOME/llvm23/bin"/lld-link "$HOME/llvm23/bin"/lld \
+                     "$HOME/llvm23/bin"/glslangValidator "$HOME/llvm23/bin"/glslang \
+                     "$HOME/llvm23/bin"/spirv-* "$HOME/llvm23/bin"/ipsw; do
+              [ -x "$f" ] || continue
+              ln -sf "$f" "$HOME/toolbin/$(basename "$f")"
+            done
+            cat > "$HOME/toolbin/brew" <<'BREW_WRAPPER_EOF'
+          #!/bin/sh
+          if [ "$1" = "--prefix" ]; then
+            case "$2" in
+              llvm|lld) echo "$HOME/llvm23"; exit 0 ;;
+            esac
+          fi
+          exec /usr/local/bin/brew "$@"
+          BREW_WRAPPER_EOF
+            sed -i '' 's/^          //' "$HOME/toolbin/brew" 2>/dev/null || sed -i 's/^          //' "$HOME/toolbin/brew"
+            chmod +x "$HOME/toolbin/brew"
+            retry env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              /usr/local/bin/brew install dtc bison unifdef mtools erofs-utils
+            LLVM_PREFIX="$HOME/llvm23"
+            LLD_PREFIX="$HOME/llvm23"
+            BISON_PREFIX=$(/usr/local/bin/brew --prefix bison)
+            export PATH="$HOME/toolbin:$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH"
           else
             LLVM_PREFIX="/usr/local/opt/llvm"
             LLD_PREFIX="/usr/local/opt/lld"
             BISON_PREFIX="/usr/local/opt/bison"
           fi
           {
+            [ -d "$HOME/toolbin" ] && echo "$HOME/toolbin" || true
             echo "$HOME/.cargo/bin"
             echo "$BISON_PREFIX/bin"
           } >> "$GITHUB_PATH"
+          export PATH="$HOME/toolbin:$HOME/.cargo/bin:$BISON_PREFIX/bin:$PATH"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
           for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
@@ -220,7 +263,7 @@ jobs:
             )
             [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
           fi
-          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          retry rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
           ok=1
