@@ -226,6 +226,7 @@ jobs:
             sed -i '' 's/^          //' "$HOME/toolbin/brew" 2>/dev/null || sed -i 's/^          //' "$HOME/toolbin/brew"
             chmod +x "$HOME/toolbin/brew"
             retry env HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
               /usr/local/bin/brew install dtc bison unifdef mtools erofs-utils
             LLVM_PREFIX="$HOME/llvm23"
             LLD_PREFIX="$HOME/llvm23"
