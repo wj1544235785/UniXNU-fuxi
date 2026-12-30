@@ -237,6 +237,21 @@ def _find_native_metal_dir(device: Path) -> Path | None:
     return None
 
 
+def _ensure_mesa_venv():
+    """Pre-create tree/.cache/mesa-venv so build-native-metal-plugin.py skips its own
+    venv creation (which on the hosted Intel runner can return success without
+    producing bin/python, leaving a stale partial directory behind)."""
+    venv = ROOT / '.cache' / 'mesa-venv'
+    venv_py = venv / 'bin' / 'python'
+    if venv_py.is_file():
+        return
+    if venv.exists():
+        shutil.rmtree(venv, ignore_errors=True)
+    subprocess.run([sys.executable, '-m', 'venv', str(venv)], check=True)
+    if not venv_py.is_file():
+        raise SystemExit(f'mesa venv was created but {venv_py} is missing')
+
+
 def build_native_metal(target, pagesize, device, os_root=None):
     out_dir = ROOT / f'build/native-metal-plugin-{target}'
     bundle = out_dir / 'NativeAdrenoMetal.bundle'
@@ -248,6 +263,7 @@ def build_native_metal(target, pagesize, device, os_root=None):
     ios_air_cache = os.environ.get('UNIXNU_IOS_AIR_CACHE', '1') == '1'
     if ios_air_cache and os_root is not None:
         args += ['--ios-air-cache', '--os-root', os_root]
+    _ensure_mesa_venv()
     script('build-native-metal-plugin.py', *args)
     # Pack loose .nmir3 shaders into a single read-only NMAIRPK1 air-cache.nmpack file so
     # NGPUADD2 stays well below its 4096-entry limit and avoids per-file VNOP_FSYNC at boot,
